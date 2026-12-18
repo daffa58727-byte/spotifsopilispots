@@ -1,0 +1,2 @@
+// fitur tambahan The Daxx Life (github/raw)
+module.exports = require('../../lib/adapter/e9.js').plugin("github/raw", {"command":["raw"],"category":"tools","desc":"Fitur raw","usage":".raw"})

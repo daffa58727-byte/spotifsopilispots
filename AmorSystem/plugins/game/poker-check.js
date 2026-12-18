@@ -1,0 +1,2 @@
+// fitur tambahan The Daxx Life (poker/poker-check)
+module.exports = require('../../lib/adapter/e9.js').plugin("poker/poker-check", {"command":["poker-check"],"category":"game","desc":"Fitur poker-check","usage":".poker-check","group":true})

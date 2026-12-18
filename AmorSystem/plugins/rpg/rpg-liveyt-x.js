@@ -1,0 +1,2 @@
+// fitur tambahan The Daxx Life (rpg/rpg-liveyt)
+module.exports = require('../../lib/adapter/e9.js').plugin("rpg/rpg-liveyt", {"command":["rpg-liveyt"],"category":"rpg","desc":"Fitur rpg-liveyt","usage":".rpg-liveyt"})

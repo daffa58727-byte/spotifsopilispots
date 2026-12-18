@@ -1,0 +1,2 @@
+// fitur tambahan The Daxx Life (download/ttstory)
+module.exports = require('../../lib/adapter/e9.js').plugin("download/ttstory", {"command":["ttstory"],"category":"downloader","desc":"Download story TikTok dari username","usage":".ttstory"})

@@ -1,0 +1,2 @@
+// fitur tambahan The Daxx Life (dam/dam-history)
+module.exports = require('../../lib/adapter/e9.js').plugin("dam/dam-history", {"command":["dam-history"],"category":"game","desc":"Riwayat permainan","usage":".dam-history","group":true})

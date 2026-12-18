@@ -1,0 +1,131 @@
+// store/editstok — satu file: metadata + kode fitur (gabungan dari engine7/plugins/store/editstok.js)
+const __vx = require("../../lib/adapter/e7.js")
+const __meta = {
+  "name": "editstok",
+  "command": [
+    "editstok",
+    "editstock"
+  ],
+  "category": "store",
+  "desc": "✏️ Edit stok item produk (hanya di private chat)",
+  "usage": ".editstok <nomor_produk> <nomor_item>|<detail_baru>",
+  "owner": true,
+  "group": false,
+  "private": true,
+  "premium": false,
+  "cooldown": 3,
+  "energi": 0,
+  "needs": {
+    "apikeys": [],
+    "scrapers": [],
+    "assets": []
+  }
+}
+const __vdir = require('path').join(__dirname, "../../lib/ext/plugins/store").split('\\').join('/')
+module.exports = __vx.plugin("store/editstok", __meta, async function () {
+  const __dirname = __vdir, __filename = __vdir + '/editstok.js'
+  const __vxExports = {};
+  const { getDatabase } = require("../../lib/ext/src/lib/vanxone-database.e4.js");
+  
+  const pluginConfig = {
+      name: 'editstok',
+      alias: ['editstock'],
+      category: 'store',
+      description: '✏️ Edit stok item produk (hanya di private chat)',
+      usage: '.editstok <nomor_produk> <nomor_item>|<detail_baru>',
+      example: '.editstok 1 3|Email: baru@mail.com;;Password: newpass',
+      isOwner: true,
+      isPremium: false,
+      isGroup: false,
+      isPrivate: true,
+      cooldown: 3,
+      energi: 0,
+      isEnabled: true
+  }
+  
+  async function handler(m, { sock }) {
+      if (m.isGroup) {
+          return m.reply(
+              `🚫 *Akses Ditolak*\n\n` +
+              `Untuk menjaga privasi 🛡️, pengeditan stok hanya dapat dilakukan di *private chat*.\n\n` +
+              `Silakan chat bot secara langsung 📱`
+          )
+      }
+  
+      const db = getDatabase()
+      const products = db.setting('storeProducts') || []
+  
+      if (products.length === 0) {
+          return m.reply(`📭 *Belum ada produk.*\n\nTambahkan produk terlebih dahulu: \`${m.prefix}addproduk\` ➕`)
+      }
+  
+      const text = m.text?.trim() || ''
+      const firstPipe = text.indexOf('|')
+  
+      if (firstPipe === -1) {
+          return m.reply(
+              `✏️ *EDIT STOK*\n\n` +
+              `📋 Format: \`${m.prefix}editstok <nomor_produk> <nomor_item>|<detail_baru>\`\n\n` +
+              `📝 *Contoh:*\n` +
+              `\`${m.prefix}editstok 1 3|Email: baru@mail.com;;Password: newpass\`\n\n` +
+              `• Gunakan \`;;\` untuk baris baru dalam detail 🔑\n` +
+              `📋 Lihat nomor item: \`${m.prefix}liststok <nomor_produk>\`\n\n` +
+              `⚠️ _Stok yang sudah terkirim ke pembeli tidak akan berubah_ 🔒`
+          )
+      }
+  
+      const before = text.substring(0, firstPipe).trim()
+      const newDetail = text.substring(firstPipe + 1).trim().replace(/;;/g, '\n')
+  
+      const parts = before.split(/\s+/)
+      const productNo = parseInt(parts[0]) - 1
+      const itemNo = parseInt(parts[1]) - 1
+  
+      if (isNaN(productNo) || productNo < 0 || productNo >= products.length) {
+          return m.reply(`❌ *Nomor produk tidak valid.*\n\nRentang: 1-${products.length} 📋`)
+      }
+  
+      const product = products[productNo]
+  
+      if (product.type === 'fisik') {
+          return m.reply(
+              `📦 *Produk Fisik*\n\n` +
+              `Produk fisik tidak memiliki data per-item 🔑\n` +
+              `Untuk mengubah stok, gunakan:\n` +
+              `\`${m.prefix}editproduk ${productNo + 1} stok <jumlah>\``
+          )
+      }
+  
+      const stockItems = product.stockItems || []
+  
+      if (isNaN(itemNo) || itemNo < 0 || itemNo >= stockItems.length) {
+          return m.reply(`❌ *Nomor item tidak valid.*\n\nRentang: 1-${stockItems.length}\n\n📋 Lihat daftar: \`${m.prefix}liststok ${productNo + 1}\``)
+      }
+  
+      if (!newDetail || newDetail.length < 3) {
+          return m.reply(`❌ *Detail terlalu pendek.*\n\nMinimal 3 karakter diperlukan 🔑`)
+      }
+  
+      const oldDetail = stockItems[itemNo].detail
+      stockItems[itemNo].detail = newDetail
+      stockItems[itemNo].updatedAt = new Date().toISOString()
+  
+      db.setting('storeProducts', products)
+      await m.react('✅')
+  
+      return m.reply(
+          `✅ *STOK DIPERBARUI*\n\n` +
+          `🏷️ Produk: *${product.name}*\n` +
+          `🔑 Item #${itemNo + 1}\n\n` +
+          `❌ Sebelum:\n\`${oldDetail.replace(/\n/g, ' ').substring(0, 50)}\`\n\n` +
+          `✅ Sesudah:\n\`${newDetail.replace(/\n/g, ' ').substring(0, 50)}\`\n\n` +
+          `⚠️ _Perubahan hanya berlaku untuk item yang belum dikirim ke pembeli_ 🔒`
+      )
+  }
+  
+  
+  
+  Object.defineProperty(__vxExports, "config", { enumerable: true, get: () => pluginConfig });
+  Object.defineProperty(__vxExports, "handler", { enumerable: true, get: () => handler });
+  return __vxExports
+})

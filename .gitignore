@@ -1,0 +1,22 @@
+# Dependencies & npm cache
+node_modules/
+.npm-cache/
+AmorSystem/.npm-cache/
+
+# WhatsApp Sessions & Auth
+session/
+sessions/
+auth/
+AmorSystem/session/
+AmorSystem/sessions/
+AmorSystem/auth/
+
+# Local caches & temporary files
+AmorSystem/database/cache/
+AmorSystem/media/sticker.webp
+_amor_clone_*/
+*.log
+
+# Environment secrets
+.env
+AmorSystem/.env

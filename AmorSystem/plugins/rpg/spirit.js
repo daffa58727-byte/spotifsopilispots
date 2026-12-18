@@ -1,0 +1,2 @@
+// fitur tambahan The Daxx Life (rpg/spirit)
+module.exports = require('../../lib/adapter/e9.js').plugin("rpg/spirit", {"command":["spirit"],"category":"rpg","desc":"Fitur spirit","usage":".spirit"})

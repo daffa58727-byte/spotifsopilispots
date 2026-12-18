@@ -1,0 +1,2 @@
+// fitur tambahan The Daxx Life (group/xpchat)
+module.exports = require('../../lib/adapter/e9.js').plugin("group/xpchat", {"command":["xpchat","levelgrup","rankgrup"],"category":"group","desc":"Fitur xpchat","usage":".xpchat","group":true})

@@ -1,0 +1,2 @@
+// fitur tambahan The Daxx Life (poker/poker-stop)
+module.exports = require('../../lib/adapter/e9.js').plugin("poker/poker-stop", {"command":["poker-stop"],"category":"game","desc":"Fitur poker-stop","usage":".poker-stop","group":true})

@@ -1,0 +1,2 @@
+// fitur tambahan The Daxx Life (audio/earrape)
+module.exports = require('../../lib/adapter/e9.js').plugin("audio/earrape", {"command":["earrape"],"category":"audio","desc":"Fitur earrape","usage":".earrape"})

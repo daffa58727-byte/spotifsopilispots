@@ -1,0 +1,2 @@
+// fitur tambahan The Daxx Life (mafia/mafia-role)
+module.exports = require('../../lib/adapter/e9.js').plugin("mafia/mafia-role", {"command":["mafia-role"],"category":"game","desc":"Ingat perananmu (chat pribadi)","usage":".mafia-role"})

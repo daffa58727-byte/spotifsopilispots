@@ -1,0 +1,2 @@
+// fitur tambahan The Daxx Life (rpg/roleplay)
+module.exports = require('../../lib/adapter/e9.js').plugin("rpg/roleplay", {"command":["roleplay"],"category":"rpg","desc":"Fitur roleplay","usage":".roleplay"})

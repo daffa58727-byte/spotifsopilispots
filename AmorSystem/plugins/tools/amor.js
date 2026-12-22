@@ -1183,7 +1183,7 @@ function scrapeDetailFromHtml(html, pageUrl = SITE_URL) {
     const t = $a.text().replace(/\\s+/g, ' ').trim()
     const u = absUrl($a.attr('href'), pageUrl)
     if (!u || seen.has(u) || t.length < 2) return
-    if (/episode|eps|chapter|download|unduh|nonton|watch|batch|mp4|pdf|mirror|480p|720p|1080p/i.test(`${t} ${u}`)) {
+    if (/episode|eps|chapter|download|unduh|nonton|watch|batch|mp4|pdf|mirror|480p|720p|1080p/i.test(t + ' ' + u)) {
       seen.add(u)
       links.push({ label: clip(t, 48), url: u })
     }
@@ -1886,7 +1886,9 @@ module.exports = {
             .setFooter(`✦ ${brand}`)
           await helpRich.send(from, { quoted: msg })
           return
-        } catch {}
+        } catch (errHelp) {
+          console.log('[AMOR] helpRich fallback:', errHelp.message)
+        }
       }
 
       return reply(

@@ -404,7 +404,7 @@ function classifyLinkFeature(label, urlObj) {
 
 function discoverWebsiteFeatures($, finalUrl, origin, forms, endpoints) {
   const features = []
-  const seenKey = new Set()
+  const seenUrls = new Set()
   const usedSlugs = new Set(['menu', 'help', 'list', 'info'])
 
   const uniqueSlug = (base) => {
@@ -419,15 +419,19 @@ function discoverWebsiteFeatures($, finalUrl, origin, forms, endpoints) {
     return out
   }
 
+  const normUrlKey = (u) => String(u || '').split('#')[0].split('?')[0].replace(/\/+$/, '').toLowerCase()
+
   const pushFeature = (feat) => {
-    const key = `${feat.kind}|${feat.url.split('#')[0]}`
-    if (seenKey.has(key)) return
-    seenKey.add(key)
+    const uKey = feat.kind === 'detail' ? `detail|${normUrlKey(feat.url)}` : normUrlKey(feat.url)
+    if (seenUrls.has(uKey)) return
+    seenUrls.add(uKey)
     feat.name = uniqueSlug(feat.preferredSlug || normalizeFeatureSlug(feat.label, feat.path || feat.url, feat.kind))
     features.push(feat)
   }
 
-  // 1. Deteksi fitur SEARCH dari <form>
+  const getApiEps = endpoints.filter((e) => e.via !== 'form' && e.method === 'GET')
+
+  // 1. Deteksi fitur SEARCH & UPLOAD dari <form>
   for (const f of forms) {
     const searchField = (f.fields || []).find(
       (inp) => inp.type === 'search' || /^(s|q|query|keyword|search|cari|term|judul|title)$/i.test(inp.name)
@@ -451,7 +455,7 @@ function discoverWebsiteFeatures($, finalUrl, origin, forms, endpoints) {
         preferredSlug: 'search',
         kind: 'search',
         category: 'Search',
-        label: 'Pencarian Konten',
+        label: 'Pencarian',
         url: f.action,
         path: f.action.startsWith(origin) ? f.action.slice(origin.length) || '/' : f.action,
         method: f.method || 'GET',
@@ -461,7 +465,7 @@ function discoverWebsiteFeatures($, finalUrl, origin, forms, endpoints) {
     }
   }
 
-  // 2. Deteksi fitur dari Navigasi, Header, Menu, & Tool Cards (mis. semua tool di iLovePDF, semua menu di Nanime)
+  // 2. Deteksi fitur dari Navigasi, Header, Menu, & Tool Cards (HTML statis)
   const navSelectors = [
     'header a[href]',
     'nav a[href]',
@@ -478,7 +482,7 @@ function discoverWebsiteFeatures($, finalUrl, origin, forms, endpoints) {
   const inspectedHrefs = new Set()
   for (const sel of navSelectors) {
     $(sel).each((_, el) => {
-      if (features.length >= 42) return
+      if (features.length >= 40) return
       const $a = $(el)
       const href = $a.attr('href')
       const abs = resolveUrl(href, finalUrl)
@@ -487,7 +491,6 @@ function discoverWebsiteFeatures($, finalUrl, origin, forms, endpoints) {
       try { uObj = new URL(abs) } catch { return }
       if (uObj.origin !== origin) return
 
-      // Ambil label paling bersih (prioritas heading/title di dalam card, lalu teks pendek, lalu title/aria-label)
       const innerHead = $a.find('h1, h2, h3, h4, .title, [class*="title"], strong').first().text().trim()
       const rawText = innerHead || $a.attr('title') || $a.attr('aria-label') || $a.text().trim()
       const descText = $a.find('p, .desc, [class*="desc"]').first().text().trim()
@@ -503,28 +506,137 @@ function discoverWebsiteFeatures($, finalUrl, origin, forms, endpoints) {
     })
   }
 
-  // 3. Jika belum ada fitur "terbaru" tapi halaman utama punya daftar konten/artikel/anime, tambahkan fitur `terbaru` dari homepage
+  // 3. Prioritaskan JSON API untuk situs SPA (React/Vue/Next/Vite) agar .terbaru/.search/.jadwal/.populer/.detail LANGSUNG HIDUP!
+  const findCleanApi = (re) =>
+    getApiEps.find((e) => !e.url.includes('{param}') && re.test(e.path || e.url))
+
+  const hasSearch = () => features.some((f) => f.kind === 'search')
+  const hasSchedule = () => features.some((f) => f.kind === 'schedule')
+  const hasLatest = () => features.some((f) => /^(terbaru|latest|ongoing|recent)$/i.test(f.name))
+  const hasPopular = () => features.some((f) => /^(populer|popular|trending)$/i.test(f.name))
+  const hasGenre = () => features.some((f) => /^(genre|genres|kategori)$/i.test(f.name))
+
+  // 3a. Search API
+  if (!hasSearch()) {
+    const searchEp = getApiEps.find((e) => /\/(search|cari|find)\b|[?&](s|q|query|keyword)=/i.test(e.url))
+    if (searchEp) {
+      let cleanSearchUrl = searchEp.url
+      let qParam = 'q'
+      try {
+        const uo = new URL(searchEp.url)
+        for (const k of ['q', 's', 'query', 'keyword', 'search', 'title']) {
+          if (uo.searchParams.has(k)) {
+            qParam = k
+            uo.searchParams.delete(k)
+            break
+          }
+        }
+        cleanSearchUrl = uo.href
+      } catch {}
+      pushFeature({
+        preferredSlug: 'search',
+        kind: 'search',
+        category: 'Search',
+        label: 'Pencarian',
+        url: cleanSearchUrl,
+        path: searchEp.path,
+        method: searchEp.method || 'GET',
+        queryParam: qParam
+      })
+    }
+  }
+
+  // 3b. Terbaru / Ongoing / Home API (penting untuk situs SPA yang HTML berandanya kosong!)
+  if (!hasLatest()) {
+    const latestEp =
+      findCleanApi(/\/(latest|recent|terbaru|new|update|updates|ongoing|on-going|episodes?|releases?)(?:\/|\?|$)/i) ||
+      findCleanApi(/\/(home|feed|animes?|movies?|series|manga|komik|posts?)(?:\/|\?|$)/i)
+    if (latestEp) {
+      pushFeature({
+        preferredSlug: 'terbaru',
+        kind: 'feed',
+        category: 'Terbaru',
+        label: 'Update Terbaru',
+        url: latestEp.url,
+        path: latestEp.path,
+        method: 'GET',
+        description: `Ambil daftar update terbaru dari ${clipText(latestEp.path, 45)}`
+      })
+    }
+  }
+
+  // 3c. Jadwal Rilis API
+  if (!hasSchedule()) {
+    const schedEp = findCleanApi(/\/(schedule|jadwal|calendar|airing|release)(?:\/|\?|$)/i)
+    if (schedEp) {
+      pushFeature({
+        preferredSlug: 'jadwal',
+        kind: 'schedule',
+        category: 'Jadwal',
+        label: 'Jadwal Rilis',
+        url: schedEp.url,
+        path: schedEp.path,
+        method: 'GET',
+        description: `Jadwal rilis dari ${clipText(schedEp.path, 45)}`
+      })
+    }
+  }
+
+  // 3d. Populer / Trending API
+  if (!hasPopular()) {
+    const popEp = findCleanApi(/\/(popular|populer|trending|top|hot|best|recommended)(?:\/|\?|$)/i)
+    if (popEp) {
+      pushFeature({
+        preferredSlug: 'populer',
+        kind: 'feed',
+        category: 'Populer',
+        label: 'Populer / Trending',
+        url: popEp.url,
+        path: popEp.path,
+        method: 'GET',
+        description: `Daftar populer dari ${clipText(popEp.path, 45)}`
+      })
+    }
+  }
+
+  // 3e. Genre / Kategori API
+  if (!hasGenre()) {
+    const genreEp = findCleanApi(/\/(genres?|categories|kategori|tags?)(?:\/|\?|$)/i)
+    if (genreEp) {
+      pushFeature({
+        preferredSlug: 'genre',
+        kind: 'feed',
+        category: 'Genre',
+        label: 'Daftar Genre',
+        url: genreEp.url,
+        path: genreEp.path,
+        method: 'GET',
+        description: `Daftar genre dari ${clipText(genreEp.path, 45)}`
+      })
+    }
+  }
+
+  // 3f. Fallback beranda & search HTML jika situs non-SPA tidak punya API khusus
   const hasFeed = features.some((f) => f.kind === 'feed')
   const hasTool = features.some((f) => f.kind === 'tool' || f.kind === 'upload')
-  const hasSearch = features.some((f) => f.kind === 'search')
 
   if (!hasFeed && !hasTool) {
     pushFeature({
       preferredSlug: 'terbaru',
       kind: 'feed',
       category: 'Terbaru',
-      label: 'Konten Terbaru (Beranda)',
+      label: 'Konten Terbaru',
       url: finalUrl,
       path: '/',
       method: 'GET',
-      description: 'Ambil daftar konten terbaru langsung dari beranda'
+      description: 'Ambil daftar konten terbaru dari beranda'
     })
-  } else if (hasFeed && !features.some((f) => /^(terbaru|latest|ongoing)$/i.test(f.name))) {
+  } else if (hasFeed && !hasLatest()) {
     pushFeature({
       preferredSlug: 'terbaru',
       kind: 'feed',
       category: 'Terbaru',
-      label: 'Update Terbaru (Beranda)',
+      label: 'Update Terbaru',
       url: finalUrl,
       path: '/',
       method: 'GET',
@@ -532,57 +644,46 @@ function discoverWebsiteFeatures($, finalUrl, origin, forms, endpoints) {
     })
   }
 
-  // Jika belum ada fitur search tapi ada endpoint search atau WP/standard query
-  if (!hasSearch) {
-    const searchEp = endpoints.find((e) => /\/(search|cari|find)\b|[?&](s|q|query|keyword)=/i.test(e.url))
-    if (searchEp) {
-      pushFeature({
-        preferredSlug: 'search',
-        kind: 'search',
-        category: 'Search',
-        label: 'Pencarian',
-        url: searchEp.url,
-        path: searchEp.path,
-        method: searchEp.method || 'GET',
-        queryParam: 'q'
-      })
-    } else if (hasFeed) {
-      // Fallback search standar untuk situs konten (?s=query)
-      pushFeature({
-        preferredSlug: 'search',
-        kind: 'search',
-        category: 'Search',
-        label: 'Cari Konten',
-        url: origin + '/',
-        path: '/?s={query}',
-        method: 'GET',
-        queryParam: 's'
-      })
-    }
+  if (!hasSearch() && hasFeed) {
+    pushFeature({
+      preferredSlug: 'search',
+      kind: 'search',
+      category: 'Search',
+      label: 'Cari Konten',
+      url: origin + '/',
+      path: '/?s={query}',
+      method: 'GET',
+      queryParam: 's'
+    })
   }
 
-  // 4. Tambahkan fitur `detail` untuk situs konten (anime/berita/komik/katalog)
-  if (hasFeed) {
+  // 4. Fitur `detail` (mendukung link halaman penuh MAUPUN slug/id via API detail SPA!)
+  const detailApiEp = getApiEps.find((e) =>
+    /\/(anime|detail|info|show|movie|series|manga|komik|episode|post|item)s?\/\{param\}/i.test(e.path || e.url)
+  )
+  if (features.some((f) => f.kind === 'feed' || f.kind === 'search') || detailApiEp) {
     pushFeature({
       preferredSlug: 'detail',
       kind: 'detail',
       category: 'Detail',
-      label: 'Detail Halaman / Item',
-      url: finalUrl,
-      path: '<link halaman>',
+      label: 'Detail Konten',
+      url: detailApiEp ? detailApiEp.url : finalUrl,
+      path: detailApiEp ? detailApiEp.path : '<link/slug>',
+      detailApiTemplate: detailApiEp ? detailApiEp.url : '',
       method: 'GET',
-      description: 'Ambil judul, sinopsis, info, daftar episode/link dari URL item'
+      description: 'Ambil poster, sinopsis, info & daftar episode/link dari URL atau slug'
     })
   }
 
-  // 5. Tambahkan fitur API penting dari script JS (upload/convert/process/download/search/api)
-  const importantApiRe = /\/(api|v\d+|upload|convert|process|task|start|download|search|schedule|jadwal|latest|popular|genre|anime|episode|stream|video|audio|wp-json)/i
+  // 5. Tambahkan sisa endpoint API penting dari script JS (tanpa duplikasi URL yang sudah dipakai fitur di atas!)
+  const importantApiRe = /\/(api|v\d+|upload|convert|process|task|start|download|search|schedule|jadwal|latest|recent|ongoing|popular|genre|anime|episode|stream|video|audio|wp-json)/i
   for (const ep of endpoints) {
-    if (features.length >= 55) break
+    if (features.length >= 50) break
     if (!importantApiRe.test(ep.url)) continue
     if (ep.via === 'form') continue
+    if (seenUrls.has(normUrlKey(ep.url))) continue
     const isUploadEp = /\/(upload|convert|process|task|start)/i.test(ep.path)
-    const segs = String(ep.path || '').split('?')[0].split('/').filter(Boolean)
+    const segs = String(ep.path || '').split('?')[0].split('/').filter((x) => x && x !== '{param}')
     const shortLabel = segs.slice(-2).join(' ') || 'API Endpoint'
     pushFeature({
       preferredSlug: isUploadEp ? safeSlug(segs.slice(-1)[0], 'process') : safeSlug(segs.slice(-2).join(''), 'api'),
@@ -928,6 +1029,7 @@ function generateSiteScraperPlugin(data) {
     description: f.description || f.label,
     url: f.url,
     path: f.path || '/',
+    detailApiTemplate: f.detailApiTemplate || '',
     method: f.method || 'GET',
     queryParam: f.queryParam || 'q',
     fileField: f.fileField || 'file',
@@ -943,7 +1045,7 @@ function generateSiteScraperPlugin(data) {
         return `/** [${f.category}] ${f.label} -> ${f.url} */\nasync function ${f.name}(query = '') {\n  return runFeature(${JSON.stringify(f.name)}, { query })\n}`
       }
       if (f.kind === 'detail') {
-        return `/** [${f.category}] ${f.label} */\nasync function ${f.name}(url) {\n  return runFeature(${JSON.stringify(f.name)}, { url })\n}`
+        return `/** [${f.category}] ${f.label} */\nasync function ${f.name}(urlOrSlug) {\n  return runFeature(${JSON.stringify(f.name)}, { url: urlOrSlug })\n}`
       }
       if (f.kind === 'upload' || f.kind === 'tool') {
         return `/** [${f.category}] ${f.label} -> ${f.url} */\nasync function ${f.name}(input = {}) {\n  return runFeature(${JSON.stringify(f.name)}, input)\n}`
@@ -963,7 +1065,7 @@ function generateSiteScraperPlugin(data) {
  *
  * Pasang ke Bot WA:
  *   Taruh file \`${pluginFileName}\` ke folder \`AmorSystem/plugins/tools/\` lalu restart bot.
- *   Ketik \`.${siteName}\` di chat WA untuk melihat semua fitur yang tersedia.
+ *   Ketik \`.${siteName}\` di chat WA untuk membuka menu button & akses cepat sub-fitur.
  *
  * Pakai langsung di Node.js:
  *   const ${siteName} = require('./${pluginFileName}').scraper
@@ -981,16 +1083,11 @@ const DEFAULT_UA = ${JSON.stringify(UA)}
 
 const FEATURES = ${JSON.stringify(featuresMeta, null, 2)}
 
-let cookieJar = ''
+// Kecualikan command hasil generate dari FakeDoc agar gambar & list teks tampil bersih
+if (!Array.isArray(global.fakeDocExclude)) global.fakeDocExclude = []
+if (!global.fakeDocExclude.includes(SITE_NAME)) global.fakeDocExclude.push(SITE_NAME)
 
-function getAIRich() {
-  if (typeof global.AIRich === 'function') return global.AIRich
-  try {
-    const mb = require('../../lib/MessageBuilder.js')
-    if (typeof mb?.AIRich === 'function') return mb.AIRich
-  } catch {}
-  return null
-}
+let cookieJar = ''
 
 function getButton() {
   if (typeof global.Button === 'function') return global.Button
@@ -1026,9 +1123,44 @@ function absUrl(href, base = SITE_URL) {
   }
 }
 
-function clip(s, max = 44) {
+function clip(s, max = 48) {
   const str = String(s || '').replace(/\\s+/g, ' ').trim()
   return str.length <= max ? str : str.slice(0, max - 1) + '…'
+}
+
+async function fetchImageBuffer(imageUrl) {
+  if (!imageUrl || !/^https?:\\/\\//i.test(imageUrl)) return null
+  try {
+    const res = await axios.get(imageUrl, {
+      responseType: 'arraybuffer',
+      timeout: 12000,
+      maxRedirects: 5,
+      headers: {
+        'User-Agent': DEFAULT_UA,
+        Referer: SITE_URL,
+        Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+      },
+      validateStatus: (s) => s >= 200 && s < 300
+    })
+    const ct = String(res.headers?.['content-type'] || '').toLowerCase()
+    const buf = Buffer.from(res.data)
+    if (buf.length < 500) return null
+    if (ct && !ct.startsWith('image/') && !ct.includes('octet-stream')) return null
+    return buf
+  } catch {
+    return null
+  }
+}
+
+async function sendMediaOrText(sock, from, msg, text, imageUrl) {
+  if (imageUrl) {
+    const buf = await fetchImageBuffer(imageUrl)
+    if (buf) {
+      await sock.sendMessage(from, { image: buf, caption: text }, { quoted: msg })
+      return
+    }
+  }
+  await sock.sendMessage(from, { text }, { quoted: msg })
 }
 
 async function httpRequest(targetUrl, opts = {}) {
@@ -1051,16 +1183,201 @@ async function httpRequest(targetUrl, opts = {}) {
     validateStatus: () => true
   })
   cookieJar = mergeCookies(cookieJar, res.headers?.['set-cookie'])
+  let parsedData = res.data
+  if (typeof parsedData === 'string') {
+    const trimmed = parsedData.trim()
+    if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+      try { parsedData = JSON.parse(trimmed) } catch {}
+    }
+  }
   return {
     ok: res.status >= 200 && res.status < 300,
     status: res.status,
     url: res.request?.res?.responseUrl || url,
     contentType: String(res.headers?.['content-type'] || '').toLowerCase(),
-    data: res.data
+    data: parsedData
   }
 }
 
-// Ekstraktor kartu konten universal (anime, berita, film, komik, produk, daftar)
+// ─── PARSER CERDAS JSON -> DAFTAR ITEM / JADWAL / DETAIL ───
+function pickImgField(obj, pageUrl) {
+  if (!obj || typeof obj !== 'object') return ''
+  const raw =
+    obj.poster || obj.poster_url || obj.posterUrl ||
+    obj.thumbnail || obj.thumb || obj.image || obj.image_url || obj.imageUrl ||
+    obj.cover || obj.coverImage || obj.cover_image || obj.banner || obj.bannerImage ||
+    obj.img || obj.picture || obj.photo || obj.avatar || ''
+  if (typeof raw === 'string') return absUrl(raw, pageUrl)
+  if (raw && typeof raw === 'object') {
+    const nested = raw.extraLarge || raw.large || raw.medium || raw.url || raw.src || raw.original || ''
+    if (typeof nested === 'string') return absUrl(nested, pageUrl)
+  }
+  return ''
+}
+
+function mapJsonObjToItem(obj, pageUrl = SITE_URL) {
+  if (!obj || typeof obj !== 'object') return null
+  let rawTitle =
+    obj.title || obj.name || obj.judul || obj.nama ||
+    obj.title_english || obj.title_romaji || obj.label || obj.headline || ''
+  if (rawTitle && typeof rawTitle === 'object') {
+    rawTitle = rawTitle.english || rawTitle.romaji || rawTitle.userPreferred || rawTitle.native || ''
+  }
+  const title = String(rawTitle || obj.slug || '').replace(/\\s+/g, ' ').trim()
+  if (!title || title.length < 1) return null
+
+  const slug = obj.slug || obj.anime_slug || obj.id || obj._id || obj.mal_id || ''
+  let link = obj.url || obj.link || obj.href || obj.permalink || obj.watch_url || ''
+  if (link) {
+    link = absUrl(link, pageUrl)
+  } else if (slug) {
+    const slugStr = String(slug).replace(/^\\/+/, '')
+    link = /\\//.test(slugStr) ? absUrl('/' + slugStr, ORIGIN) : ORIGIN + '/anime/' + encodeURIComponent(slugStr)
+  }
+
+  const infoParts = []
+  if (obj.type) infoParts.push(String(obj.type))
+  if (obj.status) infoParts.push(String(obj.status))
+  const epVal = obj.latest_episode || obj.episode || obj.episodes || obj.eps || obj.current_episode || obj.chapter
+  if (epVal && (typeof epVal === 'string' || typeof epVal === 'number')) {
+    const epStr = String(epVal)
+    infoParts.push(/eps|ep|ch/i.test(epStr) ? epStr : 'Ep ' + epStr)
+  }
+  const scoreVal = obj.rating || obj.score || obj.imdb_rating
+  if (scoreVal && (typeof scoreVal === 'string' || typeof scoreVal === 'number')) {
+    infoParts.push('⭐ ' + String(scoreVal))
+  }
+  if (obj.year || obj.release_year) infoParts.push(String(obj.year || obj.release_year))
+  if (obj.day || obj.hari) infoParts.push(String(obj.day || obj.hari))
+
+  const desc = String(obj.synopsis || obj.sinopsis || obj.description || obj.overview || obj.summary || '').replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim()
+
+  return {
+    title,
+    slug: slug ? String(slug) : '',
+    info: infoParts.slice(0, 4).join(' • '),
+    thumb: pickImgField(obj, pageUrl),
+    url: link || '',
+    desc: clip(desc, 160)
+  }
+}
+
+function findArrayInJson(payload, depth = 0) {
+  if (!payload || depth > 3) return null
+  if (Array.isArray(payload)) {
+    const objItems = payload.filter((x) => x && typeof x === 'object' && !Array.isArray(x))
+    if (objItems.length > 0) return objItems
+    return null
+  }
+  if (typeof payload !== 'object') return null
+
+  const priorityKeys = [
+    'data', 'results', 'items', 'list', 'anime', 'animes', 'latest', 'recent',
+    'ongoing', 'popular', 'trending', 'episodes', 'movies', 'series', 'posts',
+    'records', 'rows', 'hits', 'search', 'content', 'genres', 'categories'
+  ]
+  for (const k of priorityKeys) {
+    if (payload[k] !== undefined) {
+      const found = findArrayInJson(payload[k], depth + 1)
+      if (found && found.length) return found
+    }
+  }
+  for (const val of Object.values(payload)) {
+    if (Array.isArray(val) || (val && typeof val === 'object')) {
+      const found = findArrayInJson(val, depth + 1)
+      if (found && found.length) return found
+    }
+  }
+  return null
+}
+
+function extractItemsFromJson(payload, pageUrl = SITE_URL) {
+  const arr = findArrayInJson(payload)
+  if (!arr || !arr.length) return []
+  const items = []
+  for (const obj of arr) {
+    const mapped = mapJsonObjToItem(obj, pageUrl)
+    if (mapped) items.push(mapped)
+    if (items.length >= 25) break
+  }
+  return items
+}
+
+function extractScheduleFromJson(payload, pageUrl = SITE_URL) {
+  const daysRe = /^(senin|selasa|rabu|kamis|jumat|jum'at|sabtu|minggu|monday|tuesday|wednesday|thursday|friday|saturday|sunday|random)$/i
+  const schedule = []
+  const src = payload?.data && typeof payload.data === 'object' && !Array.isArray(payload.data) ? payload.data : payload
+
+  if (src && typeof src === 'object' && !Array.isArray(src)) {
+    for (const [k, v] of Object.entries(src)) {
+      if (daysRe.test(k) && Array.isArray(v)) {
+        const mapped = v.map((x) => mapJsonObjToItem(x, pageUrl)).filter(Boolean)
+        if (mapped.length) {
+          schedule.push({
+            day: k.charAt(0).toUpperCase() + k.slice(1).toLowerCase(),
+            items: mapped.slice(0, 12)
+          })
+        }
+      }
+    }
+  }
+  if (!schedule.length) {
+    const arr = findArrayInJson(payload)
+    if (arr && arr.length) {
+      const byDay = new Map()
+      for (const obj of arr) {
+        const d = String(obj.day || obj.hari || obj.release_day || '').trim()
+        if (!d) continue
+        const mapped = mapJsonObjToItem(obj, pageUrl)
+        if (!mapped) continue
+        const dayLabel = d.charAt(0).toUpperCase() + d.slice(1).toLowerCase()
+        if (!byDay.has(dayLabel)) byDay.set(dayLabel, [])
+        byDay.get(dayLabel).push(mapped)
+      }
+      for (const [day, list] of byDay.entries()) {
+        schedule.push({ day, items: list.slice(0, 12) })
+      }
+    }
+  }
+  return schedule
+}
+
+function extractDetailFromJson(payload, pageUrl = SITE_URL) {
+  const obj = payload?.data && typeof payload.data === 'object' && !Array.isArray(payload.data)
+    ? payload.data
+    : (payload?.anime || payload?.result || payload)
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null
+  const base = mapJsonObjToItem(obj, pageUrl)
+  if (!base) return null
+
+  const genres = Array.isArray(obj.genres)
+    ? obj.genres.map((g) => (typeof g === 'string' ? g : g?.name || g?.title || '')).filter(Boolean).join(', ')
+    : ''
+
+  const links = []
+  const rawEps = obj.episodes || obj.episode_list || obj.chapters || obj.downloads || obj.links || []
+  if (Array.isArray(rawEps)) {
+    for (const ep of rawEps.slice(0, 20)) {
+      if (typeof ep === 'string') {
+        links.push({ label: clip(ep, 44), url: absUrl(ep, pageUrl) || ep })
+      } else if (ep && typeof ep === 'object') {
+        const lbl = ep.title || ep.name || (ep.episode ? 'Episode ' + ep.episode : '') || (ep.number ? 'Episode ' + ep.number : '') || 'Link'
+        const u = ep.url || ep.link || ep.watch_url || (ep.slug ? ORIGIN + '/watch/' + ep.slug : '')
+        links.push({ label: clip(lbl, 44), url: absUrl(u, pageUrl) || u || '' })
+      }
+    }
+  }
+
+  return {
+    title: base.title,
+    thumb: base.thumb,
+    info: [base.info, genres ? 'Genre: ' + genres : ''].filter(Boolean).join('\\n'),
+    description: clip(String(obj.synopsis || obj.sinopsis || obj.description || obj.overview || '-').replace(/<[^>]+>/g, ' '), 650),
+    links
+  }
+}
+
+// Ekstraktor kartu konten HTML + fallback embedded SPA JSON (__NEXT_DATA__ / __NUXT_DATA__ / JSON-LD)
 function scrapeCardsFromHtml(html, pageUrl = SITE_URL) {
   const $ = cheerio.load(String(html || ''))
   const items = []
@@ -1111,8 +1428,23 @@ function scrapeCardsFromHtml(html, pageUrl = SITE_URL) {
     if (items.length >= 8) break
   }
 
-  // Fallback: jika belum dapat kartu, kumpulkan link konten utama
-  if (items.length < 3) {
+  // Fallback 1: Cek embedded SPA JSON (#__NEXT_DATA__, #__NUXT_DATA__, ld+json)
+  if (items.length < 2) {
+    for (const sel of ['#__NEXT_DATA__', '#__NUXT_DATA__', 'script[type*="ld+json"]']) {
+      const raw = $(sel).first().html()
+      if (!raw) continue
+      try {
+        const parsed = JSON.parse(raw)
+        const fromJson = extractItemsFromJson(parsed, pageUrl)
+        if (fromJson.length) {
+          return { pageTitle: $('title').first().text().trim(), items: fromJson }
+        }
+      } catch {}
+    }
+  }
+
+  // Fallback 2: Kumpulkan link konten utama jika masih kosong
+  if (items.length < 2) {
     $('main a[href], #content a[href], body a[href]').each((_, el) => {
       if (items.length >= 20) return
       const $a = $(el)
@@ -1120,8 +1452,10 @@ function scrapeCardsFromHtml(html, pageUrl = SITE_URL) {
       const title = $a.text().replace(/\\s+/g, ' ').trim()
       if (!link || seen.has(link) || title.length < 4 || title.length > 120) return
       if (/^#/.test($a.attr('href') || '')) return
+      if (/\\/(login|register|privacy|terms|contact|about|dmca)\\b/i.test(link)) return
+      const img = $a.find('img').first().attr('src') || $a.find('img').first().attr('data-src') || ''
       seen.add(link)
-      items.push({ title, info: '', thumb: '', url: link })
+      items.push({ title, info: '', thumb: absUrl(img, pageUrl), url: link })
     })
   }
 
@@ -1131,7 +1465,7 @@ function scrapeCardsFromHtml(html, pageUrl = SITE_URL) {
   }
 }
 
-// Ekstraktor jadwal rilis (mengelompokkan per hari)
+// Ekstraktor jadwal rilis HTML
 function scrapeScheduleFromHtml(html, pageUrl = SITE_URL) {
   const $ = cheerio.load(String(html || ''))
   const daysRe = /(senin|selasa|rabu|kamis|jumat|jum'at|sabtu|minggu|monday|tuesday|wednesday|thursday|friday|saturday|sunday|random)/i
@@ -1150,7 +1484,7 @@ function scrapeScheduleFromHtml(html, pageUrl = SITE_URL) {
       const t = $(a).text().replace(/\\s+/g, ' ').trim()
       const u = absUrl($(a).attr('href'), pageUrl)
       if (t.length >= 2 && t.length <= 100 && u && !titles.some((x) => x.title === t)) {
-        titles.push({ title: t, url: u })
+        titles.push({ title: t, url: u, thumb: '' })
       }
     })
     if (titles.length && !schedule.some((d) => d.day === dayName)) {
@@ -1164,7 +1498,7 @@ function scrapeScheduleFromHtml(html, pageUrl = SITE_URL) {
   return { schedule }
 }
 
-// Ekstraktor halaman detail (sinopsis, info tabel, daftar episode/download)
+// Ekstraktor halaman detail HTML
 function scrapeDetailFromHtml(html, pageUrl = SITE_URL) {
   const $ = cheerio.load(String(html || ''))
   const title = $('h1').first().text().replace(/\\s+/g, ' ').trim() || $('title').first().text().trim()
@@ -1192,6 +1526,7 @@ function scrapeDetailFromHtml(html, pageUrl = SITE_URL) {
   return {
     title,
     thumb: absUrl(thumb, pageUrl),
+    info: '',
     description: clip(desc, 650),
     links
   }
@@ -1204,14 +1539,14 @@ async function runFeature(featureName, input = {}) {
   // 1. SEARCH
   if (feat.kind === 'search') {
     const q = typeof input === 'string' ? input.trim() : String(input.query || input.q || '').trim()
-    if (!q) throw new Error(\`Masukkan kata kunci pencarian! Contoh: .\${SITE_NAME} \${feat.name} <kata kunci>\`)
+    if (!q) throw new Error(\`Masukkan kata kunci pencarian! Contoh: .\${SITE_NAME} \${feat.name} naruto\`)
 
     let target = feat.url
     let params = {}
     if (target.includes('{query}') || target.includes('{param}')) {
       target = target.replace(/\\{(?:query|param)\\}/g, encodeURIComponent(q))
     } else {
-      params[feat.queryParam || 's'] = q
+      params[feat.queryParam || 'q'] = q
     }
 
     const res = await httpRequest(target, {
@@ -1219,8 +1554,10 @@ async function runFeature(featureName, input = {}) {
       ...(feat.method === 'POST' ? { data: new URLSearchParams(params).toString() } : { params })
     })
 
-    if (typeof res.data === 'object') {
-      return { kind: 'api', feature: feat, status: res.status, url: res.url, data: res.data }
+    if (typeof res.data === 'object' && res.data !== null) {
+      const items = extractItemsFromJson(res.data, res.url)
+      if (items.length) return { kind: 'list', feature: feat, query: q, status: res.status, url: res.url, items }
+      return { kind: 'api', feature: feat, query: q, status: res.status, url: res.url, data: res.data }
     }
     const scraped = scrapeCardsFromHtml(res.data, res.url)
     return { kind: 'list', feature: feat, query: q, status: res.status, url: res.url, ...scraped }
@@ -1229,20 +1566,45 @@ async function runFeature(featureName, input = {}) {
   // 2. SCHEDULE / JADWAL RILIS
   if (feat.kind === 'schedule') {
     const res = await httpRequest(feat.url, { method: 'GET' })
-    if (typeof res.data === 'object') {
+    if (typeof res.data === 'object' && res.data !== null) {
+      const sched = extractScheduleFromJson(res.data, res.url)
+      if (sched.length) return { kind: 'schedule', feature: feat, status: res.status, url: res.url, schedule: sched }
+      const items = extractItemsFromJson(res.data, res.url)
+      if (items.length) return { kind: 'list', feature: feat, status: res.status, url: res.url, items }
       return { kind: 'api', feature: feat, status: res.status, url: res.url, data: res.data }
     }
     const parsed = scrapeScheduleFromHtml(res.data, res.url)
     return { kind: 'schedule', feature: feat, status: res.status, url: res.url, ...parsed }
   }
 
-  // 3. DETAIL HALAMAN
+  // 3. DETAIL HALAMAN (support URL lengkap MAUPUN slug/id untuk situs SPA!)
   if (feat.kind === 'detail') {
-    const target = typeof input === 'string' ? input.trim() : String(input.url || input.query || '').trim()
-    if (!target || !/^https?:\\/\\//i.test(target)) {
-      throw new Error(\`Masukkan link halaman dari \${SITE_HOST}. Contoh: .\${SITE_NAME} detail \${SITE_URL}\`)
+    const rawTarget = typeof input === 'string' ? input.trim() : String(input.url || input.query || '').trim()
+    if (!rawTarget) {
+      throw new Error(\`Masukkan link halaman atau slug dari \${SITE_HOST}. Contoh: .\${SITE_NAME} detail <slug/link>\`)
     }
-    const res = await httpRequest(target, { method: 'GET' })
+
+    let reqUrl = rawTarget
+    if (feat.detailApiTemplate) {
+      let slugPart = rawTarget
+      if (/^https?:\\/\\//i.test(rawTarget)) {
+        try {
+          const segs = new URL(rawTarget).pathname.split('/').filter(Boolean)
+          slugPart = segs[segs.length - 1] || rawTarget
+        } catch {}
+      }
+      reqUrl = feat.detailApiTemplate.replace(/\\{param\\}/g, encodeURIComponent(slugPart))
+    } else if (!/^https?:\\/\\//i.test(rawTarget)) {
+      reqUrl = absUrl('/' + rawTarget.replace(/^\\/+/, ''), ORIGIN)
+    }
+
+    const res = await httpRequest(reqUrl, { method: 'GET' })
+    if (typeof res.data === 'object' && res.data !== null) {
+      const det = extractDetailFromJson(res.data, res.url)
+      if (det) return { kind: 'detail', feature: feat, status: res.status, url: res.url, ...det }
+      const items = extractItemsFromJson(res.data, res.url)
+      if (items.length) return { kind: 'list', feature: feat, status: res.status, url: res.url, items }
+    }
     const detail = scrapeDetailFromHtml(res.data, res.url)
     return { kind: 'detail', feature: feat, status: res.status, url: res.url, ...detail }
   }
@@ -1252,7 +1614,6 @@ async function runFeature(featureName, input = {}) {
     const fileBuf = input?.fileBuf
     const fileName = input?.fileName || 'upload.bin'
 
-    // Ambil halaman tool dulu untuk cookie & CSRF hidden token
     const pageRes = await httpRequest(feat.url, { method: 'GET' })
     const $ = typeof pageRes.data === 'string' ? cheerio.load(pageRes.data) : null
     const hiddenTokens = {}
@@ -1275,7 +1636,6 @@ async function runFeature(featureName, input = {}) {
       }
     }
 
-    // Jika user menyertakan file (reply dokumen/gambar/video), langsung upload ke form/endpoint tool
     if (Buffer.isBuffer(fileBuf) && fileBuf.length > 0) {
       const form = new FormData()
       for (const [k, v] of Object.entries(hiddenTokens)) form.append(k, v)
@@ -1297,7 +1657,6 @@ async function runFeature(featureName, input = {}) {
       }
     }
 
-    // Jika tanpa file, kembalikan info detail tool + endpoint + field upload-nya
     return {
       kind: 'tool_info',
       feature: feat,
@@ -1311,23 +1670,65 @@ async function runFeature(featureName, input = {}) {
     }
   }
 
-  // 5. API ENDPOINT
+  // 5. API ENDPOINT (otomatis ubah JSON list/jadwal/detail jadi tampilan rapi!)
   if (feat.kind === 'api') {
-    const params = typeof input === 'object' && input !== null ? input : { q: String(input || '') }
-    const res = await httpRequest(feat.url, {
+    const qText = typeof input === 'string' ? input.trim() : String(input.query || input.url || '').trim()
+    let target = feat.url
+    const params = {}
+    if (target.includes('{param}')) {
+      if (!qText) throw new Error(\`Masukkan parameter! Contoh: .\${SITE_NAME} \${feat.name} <kata_kunci/slug>\`)
+      target = target.replace(/\\{param\\}/g, encodeURIComponent(qText))
+    } else if (qText) {
+      params.q = qText
+    }
+    const res = await httpRequest(target, {
       method: feat.method || 'GET',
       ...(feat.method === 'GET' ? { params } : { data: params })
     })
+    if (typeof res.data === 'object' && res.data !== null) {
+      const sched = extractScheduleFromJson(res.data, res.url)
+      if (sched.length) return { kind: 'schedule', feature: feat, status: res.status, url: res.url, schedule: sched }
+      const items = extractItemsFromJson(res.data, res.url)
+      if (items.length) return { kind: 'list', feature: feat, query: qText, status: res.status, url: res.url, items }
+      const det = extractDetailFromJson(res.data, res.url)
+      if (det) return { kind: 'detail', feature: feat, status: res.status, url: res.url, ...det }
+    }
     return { kind: 'api', feature: feat, status: res.status, url: res.url, data: res.data }
   }
 
-  // 6. FEED / TERBARU / POPULER / GENRE / DAFTAR
+  // 6. FEED / TERBARU / POPULER / GENRE / DAFTAR (dengan auto-fallback ke JSON API untuk situs SPA!)
   const res = await httpRequest(feat.url, { method: 'GET' })
-  if (typeof res.data === 'object') {
+  if (typeof res.data === 'object' && res.data !== null) {
+    const items = extractItemsFromJson(res.data, res.url)
+    if (items.length) return { kind: 'list', feature: feat, status: res.status, url: res.url, items }
     return { kind: 'api', feature: feat, status: res.status, url: res.url, data: res.data }
   }
   const scraped = scrapeCardsFromHtml(res.data, res.url)
-  return { kind: 'list', feature: feat, status: res.status, url: res.url, ...scraped }
+  if (scraped.items && scraped.items.length) {
+    return { kind: 'list', feature: feat, status: res.status, url: res.url, ...scraped }
+  }
+
+  // SPA Fallback: HTML beranda kosong -> otomatis coba endpoint GET API lain dari website ini!
+  const apiFallbackCandidates = FEATURES.filter(
+    (f) => f.kind === 'api' && f.method === 'GET' && !f.url.includes('{param}') && f.url !== feat.url
+  ).sort((a, b) => {
+    const score = (x) => (/latest|recent|ongoing|home|anime|episode|popular|feed/i.test(x.url) ? 2 : /search/i.test(x.url) ? -1 : 0)
+    return score(b) - score(a)
+  })
+
+  for (const cand of apiFallbackCandidates.slice(0, 4)) {
+    try {
+      const r2 = await httpRequest(cand.url, { method: 'GET', timeout: 10000 })
+      if (r2.ok && typeof r2.data === 'object' && r2.data !== null) {
+        const items2 = extractItemsFromJson(r2.data, r2.url)
+        if (items2.length) {
+          return { kind: 'list', feature: feat, status: r2.status, url: r2.url, items: items2 }
+        }
+      }
+    } catch {}
+  }
+
+  return { kind: 'list', feature: feat, status: res.status, url: res.url, items: [] }
 }
 
 ${featureMethodsCode}
@@ -1355,10 +1756,9 @@ module.exports = {
     const rawSub = String(args?.[0] || '').toLowerCase().trim()
     const sub = rawSub.replace(/[_-]+/g, '')
     const restText = (args || []).slice(1).join(' ').trim()
-    const AIRich = getAIRich()
     const Button = getButton()
 
-    // Tampilkan menu utama berbentuk BUTTON INTERAKTIF (klik langsung jalan + tetap bisa ketik sub fitur langsung)
+    // Menu utama: BUTTON INTERAKTIF + daftar pintasan akses cepat tanpa '_'
     if (!sub || sub === 'menu' || sub === 'help' || sub === 'list') {
       const quickPreview = FEATURES.slice(0, 6)
         .map((f) => \`> ◇ \\\`\${p}\${command} \${f.name}\\\` — \${clip(f.label, 28)}\`)
@@ -1369,10 +1769,9 @@ module.exports = {
         \`────────────────────────\\n\` +
         \`🌐 Website : \${SITE_URL}\\n\` +
         \`⚡ Total   : *\${FEATURES.length} fitur* siap pakai\\n\\n\` +
-        \`Ketuk tombol di bawah untuk langsung menjalankan fitur, atau akses cepat lewat perintah:\\n\` +
+        \`Ketuk tombol di bawah untuk langsung pakai, atau akses cepat:\\n\` +
         \`\${quickPreview}\${FEATURES.length > 6 ? \`\\n> ◇ ... dan *\${FEATURES.length - 6}* fitur lainnya di tombol pilih!\` : ''}\`
 
-      // 1. Prioritas Utama: Interactive Button (Dropdown Semua Sub-Fitur + Quick Reply Buttons)
       if (Button) {
         try {
           const btn = new Button(sock)
@@ -1385,7 +1784,6 @@ module.exports = {
               btn.addReply(\`⚡ \${clip(f.label, 22)}\`, \`\${p}\${command} \${f.name}\`)
             }
           } else {
-            // Dropdown berisi SELURUH sub-fitur yang dikelompokkan berdasarkan kategori
             btn.addSelection(\`📋 Pilih Fitur (\${FEATURES.length})\`)
             const groups = new Map()
             for (const f of FEATURES) {
@@ -1404,7 +1802,6 @@ module.exports = {
                 )
               }
             }
-            // Tambah 3 tombol pintasan cepat langsung di luar dropdown
             for (const f of FEATURES.slice(0, 3)) {
               btn.addReply(\`⚡ \${clip(f.label, 20)}\`, \`\${p}\${command} \${f.name}\`)
             }
@@ -1417,39 +1814,19 @@ module.exports = {
         }
       }
 
-      // 2. Fallback: Native WA Table (AIRich)
-      if (AIRich) {
-        try {
-          const rich = new AIRich(sock)
-            .setTitle(\`🕷️ \${SITE_NAME.toUpperCase()} SCRAPER\`)
-            .addText(\`🌐 Sumber: \${SITE_URL}\\n✨ Ditemukan *\${FEATURES.length}* fitur siap pakai langsung dari WhatsApp.\`)
-            .addTable([
-              ['No', 'Fitur', 'Tipe', 'Perintah'],
-              ...FEATURES.slice(0, 18).map((f, i) => [
-                String(i + 1),
-                clip(f.label, 22),
-                f.category,
-                \`\${p}\${command} \${f.name}\`
-              ])
-            ])
-            .addTip(\`Akses cepat: \${p}\${command} \${FEATURES[0]?.name || 'terbaru'}\`)
-            .setFooter(\`✦ \${brand}\`)
-          await rich.send(from, { quoted: msg })
-          return
-        } catch {}
-      }
-
-      // 3. Fallback teks estetik
       const lines = FEATURES.slice(0, 20)
-        .map((f, i) => \`> \${i + 1}. *\${f.label}* (\${f.category}) → \\\`\${p}\${command} \${f.name}\\\`\`)
+        .map((f, i) => \`> *\${i + 1}. \${f.label}* (\${f.category})\\n> ◇ \\\`\${p}\${command} \${f.name}\\\`\`)
         .join('\\n')
-      return reply(
-        \`> ✦ 🕷️ *\${SITE_NAME.toUpperCase()} SCRAPER*\\n\\n\` +
-        \`> ◇ Website : \${SITE_URL}\\n\` +
-        \`> ◇ Total   : *\${FEATURES.length}* fitur\\n\\n\` +
-        \`> 「 DAFTAR FITUR 」\\n\${lines}\\n\\n\` +
-        \`> ◈ *\${brand}*\`
-      )
+      return sock.sendMessage(from, {
+        text:
+          \`> ✦ 🕷️ *\${SITE_NAME.toUpperCase()} SCRAPER*\\n\` +
+          \`> ◇ Website : \${SITE_URL}\\n\` +
+          \`> ◇ Total   : *\${FEATURES.length}* fitur\\n\` +
+          \`> ────────────────────────\\n\` +
+          \`\${lines}\\n\` +
+          \`> ────────────────────────\\n\` +
+          \`> ◈ *\${brand}*\`
+      }, { quoted: msg })
     }
 
     // Cari fitur berdasarkan nama persis (tanpa _), nomor urut, atau sebagian nama
@@ -1467,10 +1844,10 @@ module.exports = {
           return
         } catch {}
       }
-      return reply(\`> ✦ ❌ Fitur *\${rawSub}* tidak ada di \${SITE_NAME}.\\n> ◇ Ketik \\\`\${p}\${command}\\\` untuk lihat daftar fitur.\\n> ◈ *\${brand}*\`)
+      return sock.sendMessage(from, { text: \`> ✦ ❌ Fitur *\${rawSub}* tidak ada di \${SITE_NAME}.\\n> ◇ Ketik \\\`\${p}\${command}\\\` untuk lihat daftar fitur.\\n> ◈ *\${brand}*\` }, { quoted: msg })
     }
 
-    // Respon ramah + tombol salin format saat tombol search/detail diklik tanpa argumen
+    // Respon ramah saat tombol search / detail diklik tanpa argumen
     if (feat.kind === 'search' && !restText) {
       const exCmd = \`\${p}\${command} \${feat.name} naruto\`
       if (Button) {
@@ -1489,7 +1866,7 @@ module.exports = {
           return
         } catch {}
       }
-      return reply(\`> ✦ 🔍 *\${feat.label}*\\n> ◇ Ketik : \\\`\${p}\${command} \${feat.name} <kata kunci>\\\`\\n> ◈ *\${brand}*\`)
+      return sock.sendMessage(from, { text: \`> ✦ 🔍 *\${feat.label}*\\n> ◇ Ketik : \\\`\${p}\${command} \${feat.name} <kata kunci>\\\`\\n> ◈ *\${brand}*\` }, { quoted: msg })
     }
 
     if (feat.kind === 'detail' && !restText) {
@@ -1498,8 +1875,8 @@ module.exports = {
           const btn = new Button(sock)
             .setTitle(\`📄 \${SITE_NAME.toUpperCase()} • \${feat.label}\`)
             .setBody(
-              \`Kirim link halaman dari *\${SITE_HOST}* setelah perintah ini.\\n\\n\` +
-              \`📌 *Format:* \\\`\${p}\${command} \${feat.name} <link halaman>\\\`\`
+              \`Kirim link atau slug dari *\${SITE_HOST}* setelah perintah ini.\\n\\n\` +
+              \`📌 *Format:* \\\`\${p}\${command} \${feat.name} <link/slug>\\\`\`
             )
             .setFooter(\`✦ \${brand}\`)
             .addCopy('📋 Salin Format', \`\${p}\${command} \${feat.name} \`)
@@ -1508,14 +1885,13 @@ module.exports = {
           return
         } catch {}
       }
-      return reply(\`> ✦ 📄 *\${feat.label}*\\n> ◇ Ketik : \\\`\${p}\${command} \${feat.name} <link halaman>\\\`\\n> ◈ *\${brand}*\`)
+      return sock.sendMessage(from, { text: \`> ✦ 📄 *\${feat.label}*\\n> ◇ Ketik : \\\`\${p}\${command} \${feat.name} <link/slug>\\\`\\n> ◈ *\${brand}*\` }, { quoted: msg })
     }
 
     if (react) await react('⏳')
     try {
       let input = restText ? { query: restText, url: restText } : {}
 
-      // Jika fitur upload/tool & user reply file/media, otomatis unduh file untuk di-upload
       if (feat.kind === 'upload' || feat.kind === 'tool') {
         const quoted = msg?.message?.extendedTextMessage?.contextInfo?.quotedMessage
         const mediaObj = quoted?.documentMessage || quoted?.imageMessage || quoted?.videoMessage || quoted?.audioMessage
@@ -1537,93 +1913,92 @@ module.exports = {
       const out = await runFeature(feat.name, input)
       if (react) await react('✅')
 
-      // Render hasil sesuai tipe fitur
+      // ─── 1. HASIL LIST / SEARCH / TERBARU: FORMAT BIASA BERNOMOR 1 2 3 4 + GAMBAR POSTER (BUKAN TABLE!) ───
       if (out.kind === 'list') {
         const list = out.items || []
-        if (!list.length) throw new Error('Tidak ada item yang ditemukan pada halaman ini.')
+        if (!list.length) {
+          throw new Error(\`Tidak ada item yang ditemukan di fitur *\${feat.label}*.\`)
+        }
         const detailFeat = FEATURES.find((f) => f.kind === 'detail')
+        const firstThumb = (list.find((x) => x.thumb && /^https?:\\/\\//i.test(x.thumb)) || {}).thumb || ''
 
-        if (Button && detailFeat) {
-          try {
-            const rowsPreview = list.slice(0, 8)
-              .map((it, i) => \`\${i + 1}. *\${clip(it.title, 36)}*\${it.info ? \` (\${clip(it.info, 16)})\` : ''}\`)
-              .join('\\n')
-            const btn = new Button(sock)
-              .setTitle(\`🕷️ \${SITE_NAME.toUpperCase()} • \${feat.label}\`)
-              .setBody(
-                (out.query ? \`🔍 Hasil: *\${out.query}* (\${list.length} item)\\n\\n\` : \`📌 *\${list.length} item* ditemukan:\\n\\n\`) +
-                rowsPreview
-              )
-              .setFooter(\`✦ \${brand} • Pilih item untuk lihat detail\`)
-              .addSelection(\`📄 Lihat Detail (\${Math.min(list.length, 15)})\`)
-              .makeSection(feat.label)
-            for (const it of list.slice(0, 15)) {
-              btn.makeRow(
-                it.info || feat.category || 'Item',
-                clip(it.title, 24),
-                clip(it.url, 40),
-                \`\${p}\${command} \${detailFeat.name} \${it.url}\`
-              )
-            }
-            btn.addReply('⬅️ Menu Fitur', \`\${p}\${command}\`)
-            await btn.send(from, { quoted: msg })
-            return
-          } catch {}
-        }
+        const itemBlocks = list.slice(0, 12).map((it, i) => {
+          const lines = [\`*\${i + 1}. \${clip(it.title, 65)}*\`]
+          if (it.info) lines.push(\`> ◇ Info : \${clip(it.info, 55)}\`)
+          if (it.url) lines.push(\`> ◇ Link : \${it.url}\`)
+          return lines.join('\\n')
+        }).join('\\n\\n')
 
-        if (AIRich) {
-          try {
-            const rich = new AIRich(sock)
-              .setTitle(\`🕷️ \${SITE_NAME.toUpperCase()} • \${feat.label}\`)
-              .addText(out.query ? \`🔍 Hasil pencarian: *\${out.query}* (\${list.length} item)\` : \`📌 Menampilkan *\${list.length}* item terbaru\`)
-              .addTable([
-                ['No', 'Judul', 'Info'],
-                ...list.slice(0, 15).map((it, i) => [String(i + 1), clip(it.title, 34), clip(it.info || '-', 18)])
-              ])
-              .addText(list.slice(0, 8).map((it, i) => \`\${i + 1}. \${it.url}\`).join('\\n'))
-              .setFooter(\`✦ \${brand}\`)
-            await rich.send(from, { quoted: msg })
-            return
-          } catch {}
-        }
-        const txt = list.slice(0, 12).map((it, i) => \`> \${i + 1}. *\${it.title}*\${it.info ? \` (\${it.info})\` : ''}\\n>    \${it.url}\`).join('\\n')
-        return reply(\`> ✦ 🕷️ *\${SITE_NAME.toUpperCase()} • \${feat.label}*\\n\\n\${txt}\\n\\n> ◈ *\${brand}*\`)
+        const headerTitle = out.query
+          ? \`🔍 *\${SITE_NAME.toUpperCase()} • HASIL PENCARIAN*\\n> ◇ Kata kunci : *\${out.query}* (\${list.length} hasil)\`
+          : \`🎬 *\${SITE_NAME.toUpperCase()} • \${feat.label.toUpperCase()}*\\n> ◇ Total : *\${list.length} item* ditemukan\`
+
+        const caption = [
+          \`> ✦ \${headerTitle}\`,
+          \`> ────────────────────────\`,
+          itemBlocks,
+          \`> ────────────────────────\`,
+          detailFeat ? \`> 💡 Detail: \\\`\${p}\${command} \${detailFeat.name} <link/slug>\\\`\` : null,
+          \`> ◈ *\${brand}*\`
+        ].filter(Boolean).join('\\n')
+
+        await sendMediaOrText(sock, from, msg, caption, firstThumb)
+        return
       }
 
+      // ─── 2. HASIL JADWAL RILIS: FORMAT BIASA PER HARI + GAMBAR POSTER ───
       if (out.kind === 'schedule') {
         const sched = out.schedule || []
         if (sched.length) {
-          if (AIRich) {
-            try {
-              const rows = [['Hari', 'Daftar Rilis']]
-              for (const d of sched.slice(0, 8)) {
-                rows.push([d.day, d.items.slice(0, 5).map((x) => x.title).join(' • ')])
-              }
-              const rich = new AIRich(sock)
-                .setTitle(\`📅 JADWAL RILIS • \${SITE_NAME.toUpperCase()}\`)
-                .addTable(rows)
-                .setFooter(\`✦ \${brand}\`)
-              await rich.send(from, { quoted: msg })
-              return
-            } catch {}
+          let firstThumb = ''
+          for (const d of sched) {
+            const hit = (d.items || []).find((x) => x.thumb && /^https?:\\/\\//i.test(x.thumb))
+            if (hit) { firstThumb = hit.thumb; break }
           }
-          const txt = sched.map((d) => \`> 📅 *\${d.day}*\\n\${d.items.slice(0, 6).map((x) => \`>  • \${x.title}\`).join('\\n')}\`).join('\\n\\n')
-          return reply(\`> ✦ 📅 *JADWAL RILIS \${SITE_NAME.toUpperCase()}*\\n\\n\${txt}\\n\\n> ◈ *\${brand}*\`)
+          const body = sched.slice(0, 8).map((d) => {
+            const rows = (d.items || []).slice(0, 8).map((x, idx) => \`> \${idx + 1}. \${clip(x.title, 52)}\`).join('\\n')
+            return \`📅 *\${d.day}*\\n\${rows}\`
+          }).join('\\n\\n')
+
+          const caption = [
+            \`> ✦ 📅 *JADWAL RILIS • \${SITE_NAME.toUpperCase()}*\`,
+            \`> ────────────────────────\`,
+            body,
+            \`> ────────────────────────\`,
+            \`> ◈ *\${brand}*\`
+          ].join('\\n')
+
+          await sendMediaOrText(sock, from, msg, caption, firstThumb)
+          return
         }
+
         const fb = out.fallback?.items || []
-        return reply(\`> ✦ 📅 *JADWAL \${SITE_NAME.toUpperCase()}*\\n\\n\` + fb.slice(0, 12).map((x, i) => \`> \${i + 1}. \${x.title}\\n>    \${x.url}\`).join('\\n') + \`\\n\\n> ◈ *\${brand}*\`)
+        if (!fb.length) throw new Error('Jadwal rilis belum tersedia di halaman ini.')
+        const firstThumb = (fb.find((x) => x.thumb) || {}).thumb || ''
+        const body = fb.slice(0, 12).map((x, i) => \`*\${i + 1}. \${clip(x.title, 60)}*\\n> ◇ Link : \${x.url}\`).join('\\n\\n')
+        const caption = \`> ✦ 📅 *JADWAL \${SITE_NAME.toUpperCase()}*\\n> ────────────────────────\\n\${body}\\n> ────────────────────────\\n> ◈ *\${brand}*\`
+        await sendMediaOrText(sock, from, msg, caption, firstThumb)
+        return
       }
 
+      // ─── 3. HASIL DETAIL HALAMAN: POSTER GAMBAR + SINOPSIS + LINK EPISODE ───
       if (out.kind === 'detail') {
-        const linkList = (out.links || []).slice(0, 12).map((l, i) => \`> \${i + 1}. \${l.label}\\n>    \${l.url}\`).join('\\n')
-        return reply(
-          \`> ✦ 📄 *\${out.title || 'DETAIL'}*\\n\\n\` +
-          \`> ◇ \${out.description || '-'}\\n\` +
-          (linkList ? \`\\n> 「 EPISODE / LINK 」\\n\${linkList}\\n\` : '') +
-          \`\\n> ◈ *\${brand}*\`
-        )
+        const linkList = (out.links || []).slice(0, 15).map((l, i) => \`> \${i + 1}. *\${l.label}*\${l.url ? \`\\n>    \${l.url}\` : ''}\`).join('\\n')
+        const caption = [
+          \`> ✦ 📄 *\${out.title || 'DETAIL KONTEN'}*\`,
+          \`> ────────────────────────\`,
+          out.info ? \`> ◇ \${out.info.replace(/\\n/g, '\\n> ◇ ')}\` : null,
+          \`> ◇ Sinopsis : \${out.description || '-'}\`,
+          linkList ? \`\\n> 「 EPISODE / LINK 」\\n\${linkList}\` : null,
+          \`> ────────────────────────\`,
+          \`> ◈ *\${brand}*\`
+        ].filter(Boolean).join('\\n')
+
+        await sendMediaOrText(sock, from, msg, caption, out.thumb)
+        return
       }
 
+      // ─── 4. HASIL TOOL / UPLOAD ───
       if (out.kind === 'tool_info') {
         if (Button) {
           try {
@@ -1645,48 +2020,40 @@ module.exports = {
             return
           } catch {}
         }
-        if (AIRich) {
-          try {
-            const rich = new AIRich(sock)
-              .setTitle(\`🛠️ \${SITE_NAME.toUpperCase()} • \${feat.label}\`)
-              .addTable([
-                ['Atribut', 'Detail'],
-                ['Tool', clip(out.title, 40)],
-                ['URL', clip(out.url, 46)],
-                ['Upload Target', clip(out.formAction, 46)],
-                ['Field File', \`\${out.fileFieldName}\${out.accept ? \` (\${out.accept})\` : ''}\`]
-              ])
-              .addTip(\`Reply dokumen/gambar/video lalu ketik \${p}\${command} \${feat.name} untuk langsung upload & proses!\`)
-              .setFooter(\`✦ \${brand}\`)
-            await rich.send(from, { quoted: msg })
-            return
-          } catch {}
-        }
-        return reply(
-          \`> ✦ 🛠️ *\${out.title}*\\n\\n\` +
-          \`> ◇ \${out.description || '-'}\\n\` +
-          \`> ◇ URL    : \${out.url}\\n\` +
-          \`> ◇ Upload : Reply file lalu ketik \\\`\${p}\${command} \${feat.name}\\\`\\n\\n\` +
-          \`> ◈ *\${brand}*\`
-        )
+        return sock.sendMessage(from, {
+          text:
+            \`> ✦ 🛠️ *\${out.title}*\\n\\n\` +
+            \`> ◇ \${out.description || '-'}\\n\` +
+            \`> ◇ URL    : \${out.url}\\n\` +
+            \`> ◇ Upload : Reply file lalu ketik \\\`\${p}\${command} \${feat.name}\\\`\\n\\n\` +
+            \`> ◈ *\${brand}*\`
+        }, { quoted: msg })
       }
 
-      // API / Upload Result
-      const preview = typeof out.data === 'object' ? JSON.stringify(out.data, null, 2).slice(0, 2200) : String(out.data || '').slice(0, 2200)
-      if (AIRich) {
-        try {
-          const rich = new AIRich(sock)
-            .setTitle(\`⚡ \${SITE_NAME.toUpperCase()} • \${feat.label}\`)
-            .addCode(typeof out.data === 'object' ? 'json' : 'text', preview || '(respons kosong)')
-            .setFooter(\`✦ HTTP \${out.status} • \${brand}\`)
-          await rich.send(from, { quoted: msg })
-          return
-        } catch {}
+      // ─── 5. FALLBACK RESPONS API LAINNYA (FORMAT TEKS BERSIH, BUKAN RAW JSON CODE BLOCK) ───
+      let readable = ''
+      if (out.data && typeof out.data === 'object') {
+        const entries = Object.entries(out.data).slice(0, 14)
+        readable = entries.map(([k, v]) => {
+          const valStr = typeof v === 'object' ? clip(JSON.stringify(v), 120) : clip(String(v), 120)
+          return \`> ◇ *\${k}* : \${valStr}\`
+        }).join('\\n')
+      } else {
+        readable = \`> ◇ \${clip(String(out.data || '(respons kosong)'), 1200)}\`
       }
-      return reply(\`> ✦ ⚡ *\${feat.label}* (HTTP \${out.status})\\n\\n\\\`\\\`\\\`json\\n\${preview}\\n\\\`\\\`\\\`\\n\\n> ◈ *\${brand}*\`)
+      return sock.sendMessage(from, {
+        text:
+          \`> ✦ ⚡ *\${SITE_NAME.toUpperCase()} • \${feat.label}* (HTTP \${out.status})\\n\` +
+          \`> ────────────────────────\\n\` +
+          \`\${readable}\\n\` +
+          \`> ────────────────────────\\n\` +
+          \`> ◈ *\${brand}*\`
+      }, { quoted: msg })
     } catch (err) {
       if (react) await react('❌')
-      return reply(\`> ✦ ❌ *ERROR \${SITE_NAME.toUpperCase()}*\\n> ◇ \${err.message}\\n> ◈ *\${brand}*\`)
+      return sock.sendMessage(from, {
+        text: \`> ✦ ❌ *ERROR \${SITE_NAME.toUpperCase()}*\\n> ◇ \${err.message}\\n> ◈ *\${brand}*\`
+      }, { quoted: msg })
     }
   }
 }

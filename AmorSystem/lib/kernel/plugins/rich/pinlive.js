@@ -1290,7 +1290,7 @@ module.exports = { quoteOf, apply: (o) => o, enabled: () => false }
        cadangan yang selalu bisa dipakai. Cuma muncul kalau grid-nya memang
        lebih tinggi dari area yang kelihatan (lihat is-on di gulirGrid()). */
     .grid-gulir{display:none;align-items:center;justify-content:center;gap:8px;margin:6px 0 2px;}
-    .grid-gulir.is-on{display:flex;}
+    .grid-gulir.is-on{display:none!important;}
     .grid-gulir button{
       width:26px;height:22px;border:none;border-radius:7px;cursor:pointer;padding:0;
       background:var(--card-2);border:1px solid var(--line);color:var(--ink-soft);
@@ -1341,7 +1341,7 @@ module.exports = { quoteOf, apply: (o) => o, enabled: () => false }
     .detail__stage img,.detail__stage video{width:100%;height:100%;object-fit:contain;display:block;opacity:0;transition:opacity .28s ease;}
     .detail__stage img.masuk,.detail__stage video.masuk{opacity:1;}
     .detail__stage .loading{font-size:11px;color:var(--ink-soft);}
-    .detail__nav{position:absolute;right:8px;bottom:8px;display:flex;flex-direction:column;gap:8px;}
+    .detail__nav{display:none!important;}
     .detail__nav button{width:34px;height:34px;border-radius:50%;border:none;background:rgba(20,20,20,.82);color:#fff;font-size:15px;cursor:pointer;box-shadow:0 4px 10px rgba(0,0,0,.4);}
     .detail__nav button:disabled{opacity:.35;}
     .detail__caption{margin-top:8px;font-size:10.5px;color:var(--ink-soft);}
@@ -1667,6 +1667,67 @@ module.exports = { quoteOf, apply: (o) => o, enabled: () => false }
         return { perbarui: perbarui };
       }
       var gulirGrid = pasangGulirGrid();
+      // Smooth finger scroll di grid & swipe atas/bawah di detail (tanpa tombol panah ▲ ▼)
+      (function(){
+        var g = $('grid');
+        if (g) {
+          var sy=0, ly=0, lt=0, vel=0, active=false, moved=false, raf=0, blockUntil=0;
+          g.addEventListener('touchstart', function(e){
+            if (!e.touches || e.touches.length !== 1) return;
+            if (raf) { cancelAnimationFrame(raf); raf = 0; }
+            active = true; moved = false; vel = 0;
+            sy = ly = e.touches[0].clientY; lt = Date.now();
+          }, { passive: true });
+          g.addEventListener('touchmove', function(e){
+            if (!active || !e.touches || e.touches.length !== 1) return;
+            var y = e.touches[0].clientY, now = Date.now(), dy = ly - y;
+            if (Math.abs(y - sy) > 6) moved = true;
+            if (moved) {
+              e.preventDefault(); e.stopPropagation();
+              g.scrollTop += dy;
+              vel = (dy / Math.max(8, now - lt)) * 16;
+            }
+            ly = y; lt = now;
+          }, { passive: false });
+          var end = function(){
+            if (!active) return;
+            active = false;
+            if (moved) {
+              blockUntil = Date.now() + 240;
+              var step = function(){
+                if (Math.abs(vel) < 0.4) { raf = 0; return; }
+                g.scrollTop += vel; vel *= 0.92;
+                raf = requestAnimationFrame(step);
+              };
+              raf = requestAnimationFrame(step);
+            }
+          };
+          g.addEventListener('touchend', end, { passive: true });
+          g.addEventListener('touchcancel', end, { passive: true });
+          g.addEventListener('click', function(e){
+            if (Date.now() < blockUntil) { e.stopImmediatePropagation(); e.preventDefault(); }
+          }, true);
+        }
+        var st = $('d-stage');
+        if (st) {
+          var fy = 0, fm = false;
+          st.addEventListener('touchstart', function(e){
+            if (!e.touches || e.touches.length !== 1) return;
+            fy = e.touches[0].clientY; fm = false;
+          }, { passive: true });
+          st.addEventListener('touchmove', function(e){
+            if (!e.touches || e.touches.length !== 1) return;
+            if (Math.abs(e.touches[0].clientY - fy) > 10) { fm = true; e.preventDefault(); e.stopPropagation(); }
+          }, { passive: false });
+          st.addEventListener('touchend', function(e){
+            if (!fm || !e.changedTouches || !e.changedTouches.length) return;
+            var diff = fy - e.changedTouches[0].clientY;
+            if (diff > 40 && $('d-down')) $('d-down').click();
+            else if (diff < -40 && $('d-up')) $('d-up').click();
+          }, { passive: true });
+        }
+      })();
+
     
       // Dipanggil waktu grid digulir sampai (hampir) dasar. Terkunci lewat
       // sedangMuatLanjut supaya beberapa event scroll beruntun dalam sedetik

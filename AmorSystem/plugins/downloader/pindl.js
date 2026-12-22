@@ -41,14 +41,50 @@ const handler = async (m, { sock, text, usedPrefix, command, reply }) => {
     const p = usedPrefix || '.';
     const query = (text || (m.quoted ? (m.quoted.text || m.quoted.caption) : ''))?.trim();
 
-    if (!query || !/^https?:\/\/(www\.)?(pinterest\.com|pin\.it)(?:[\/?#]|$)/i.test(query)) {
+    const urlMatch = query ? query.match(/https?:\/\/[^\s<>()]+/i) : null;
+    const targetUrl = urlMatch ? urlMatch[0] : query;
+    const isDirectPinimg = !!(targetUrl && /^https?:\/\/(?:[a-z0-9-]+\.)?pinimg\.com\//i.test(targetUrl));
+    const isPinPage = !!(targetUrl && /^https?:\/\/(?:[a-z0-9-]+\.)?(?:pinterest\.[a-z.]+|pin\.it)(?:[\/?#]|$)/i.test(targetUrl));
+
+    if (!targetUrl || (!isDirectPinimg && !isPinPage)) {
         return reply(`*Format Salah!*\n\nKirimkan link Pinterest yang valid.\n*Contoh:* ${p + command} https://pin.it/xxxxxx`);
     }
 
     await sock.sendMessage(m.chat, { react: { text: '🕒', key: m.key } }).catch(() => null);
 
     try {
-        const result = await pindl(query);
+        if (isDirectPinimg) {
+            const hdrs = {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                'Referer': 'https://www.pinterest.com/'
+            };
+            const tryUrls = /\/(?:236x|474x|564x|736x)\//.test(targetUrl)
+                ? [targetUrl.replace(/\/(?:236x|474x|564x|736x)\//, '/originals/'), targetUrl]
+                : [targetUrl];
+            let buf = null, ct = '', usedUrl = targetUrl;
+            for (const u of tryUrls) {
+                try {
+                    const r = await axios.get(u, { responseType: 'arraybuffer', headers: hdrs, timeout: 25000 });
+                    if (r.data && r.data.byteLength > 500) {
+                        buf = Buffer.from(r.data);
+                        ct = String(r.headers?.['content-type'] || '').toLowerCase();
+                        usedUrl = u;
+                        break;
+                    }
+                } catch {}
+            }
+            if (!buf) throw new Error('Gagal mengunduh media dari pinimg.com.');
+            const isVid = /\.mp4(?:\?|$)/i.test(usedUrl) || ct.startsWith('video/');
+            await sock.sendMessage(m.chat, isVid
+                ? { video: buf, caption: `✅ *Pinterest Video Downloader*` }
+                : { image: buf, caption: `✅ *Pinterest Image Downloader (HD)*` },
+                { quoted: m }
+            );
+            await sock.sendMessage(m.chat, { react: { text: '✅', key: m.key } }).catch(() => null);
+            return;
+        }
+
+        const result = await pindl(targetUrl);
 
         if (!result.status) {
             throw new Error(result.mess);

@@ -23,22 +23,103 @@ const pluginConfig = {
   energi: 1,
   isEnabled: true,
 };
+async function fetchPinMediaBuf(targetUrl) {
+  const headers = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    'Referer': 'https://www.pinterest.com/'
+  };
+  const candidates = [];
+  if (/\/(?:236x|474x|564x|736x)\//.test(targetUrl)) {
+    candidates.push(targetUrl.replace(/\/(?:236x|474x|564x|736x)\//, '/originals/'));
+  }
+  candidates.push(targetUrl);
+  let lastErr = null;
+  for (const u of candidates) {
+    try {
+      const res = await axios.get(u, {
+        responseType: 'arraybuffer',
+        headers,
+        timeout: 25000,
+        maxRedirects: 5,
+        validateStatus: (s) => s >= 200 && s < 300
+      });
+      const buf = Buffer.from(res.data);
+      if (buf.length > 500) {
+        return { buffer: buf, url: u, ct: String(res.headers['content-type'] || '').toLowerCase() };
+      }
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr || new Error('Gagal mengunduh media dari pinimg.com');
+}
+
 async function handler(m, { sock }) {
-  const url = m.text?.trim();
+  const rawInput = (m.text || m.quoted?.text || m.quoted?.body || m.quoted?.caption || '').trim();
+  const urlMatch = rawInput.match(/https?:\/\/[^\s<>()]+/i);
+  const url = urlMatch ? urlMatch[0] : rawInput;
   if (!url) {
     return m.reply(
       `📌 *ᴘɪɴᴛᴇʀᴇsᴛ ᴅᴏᴡɴʟᴏᴀᴅ*\n\n` +
         `> Download gambar/video dari Pinterest\n\n` +
         `*ᴄᴏɴᴛᴏʜ:*\n` +
         `> \`${m.prefix}pindl https://pin.it/xxx\`\n` +
-        `> \`${m.prefix}pindl https://pinterest.com/pin/xxx\``,
+        `> \`${m.prefix}pindl https://pinterest.com/pin/xxx\`\n` +
+        `> \`${m.prefix}pindl https://i.pinimg.com/originals/...jpg\``,
     );
   }
-  if (!url.includes("pinterest") && !url.includes("pin.it")) {
-    return m.reply("❌ URL tidak valid. Gunakan link Pinterest.");
+  const isDirectPinimg = /^https?:\/\/(?:[a-z0-9-]+\.)?pinimg\.com\//i.test(url);
+  if (!isDirectPinimg && !/pinterest\.|pin\.it/i.test(url)) {
+    return m.reply("❌ URL tidak valid. Gunakan link Pinterest (pin.it / pinterest.com / i.pinimg.com).");
   }
   m.react("🕕");
   try {
+    // Fast-path: link CDN langsung dari Pinterest (mis. dari tombol download .pinsrich -> i.pinimg.com)
+    if (isDirectPinimg) {
+      const dl = await fetchPinMediaBuf(url);
+      const isVid = /\.mp4(?:\?|$)/i.test(dl.url) || dl.ct.startsWith('video/');
+      const isGif = /\.gif(?:\?|$)/i.test(dl.url) || dl.ct.includes('image/gif');
+      if (isVid) {
+        await sock.sendMedia(m.chat, dl.buffer, null, m, {
+          type: "video",
+          contextInfo: { forwardingScore: 99, isForwarded: true }
+        });
+      } else if (isGif) {
+        const tempPath = path.join(process.cwd(), 'database', 'tmp');
+        if (!fs.existsSync(tempPath)) fs.mkdirSync(tempPath, { recursive: true });
+        const id = Date.now();
+        const gifPath = path.join(tempPath, `pin-${id}.gif`);
+        const mp4Path = path.join(tempPath, `pin-${id}.mp4`);
+        try {
+          fs.writeFileSync(gifPath, dl.buffer);
+          await queueFFmpeg(
+            `ffmpeg -y -ignore_loop 0 -i "${gifPath}" -t 30 -vf "scale=trunc(iw/2)*2:trunc(ih/2)*2" -c:v libx264 -pix_fmt yuv420p -movflags faststart -preset ultrafast -an "${mp4Path}"`,
+          );
+          if (!fs.existsSync(mp4Path)) throw new Error("Gagal convert GIF");
+          await sock.sendMedia(m.chat, fs.readFileSync(mp4Path), null, m, {
+            type: "video",
+            gifPlayback: true,
+            contextInfo: { forwardingScore: 99, isForwarded: true }
+          });
+        } catch {
+          await sock.sendMedia(m.chat, dl.buffer, null, m, {
+            type: "image",
+            contextInfo: { forwardingScore: 99, isForwarded: true }
+          });
+        } finally {
+          if (fs.existsSync(gifPath)) fs.unlinkSync(gifPath);
+          if (fs.existsSync(mp4Path)) fs.unlinkSync(mp4Path);
+        }
+      } else {
+        await sock.sendMedia(m.chat, dl.buffer, null, m, {
+          type: "image",
+          contextInfo: { forwardingScore: 99, isForwarded: true }
+        });
+      }
+      m.react("✅");
+      return;
+    }
+
     const res = await axios.get(`https://api.azbry.com/api/download/pinterest?url=${encodeURIComponent(url)}`);
     if (!res.data || !res.data.status || !res.data.result) {
       throw new Error("Gagal mengambil data dari API Pinterest.");

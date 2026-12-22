@@ -157,16 +157,14 @@ module.exports = __vx.plugin("search/pinsrich", __meta, async function () {
   .chips::-webkit-scrollbar{display:none}
   .chip{flex:0 0 auto;padding:5px 12px;border-radius:14px;background:rgba(255,255,255,.12);color:#fff;font-size:11.5px;border:none;cursor:pointer}
   .screen{position:relative;height:min(150vw,600px);min-height:340px;border-radius:18px;overflow:hidden;background:#0a0a0e;border:3px solid rgba(0,0,0,.55);box-shadow:inset 0 0 0 2px rgba(255,255,255,.05)}
-  .gr{position:absolute;inset:0;overflow-y:auto;padding:8px;touch-action:pan-y;overflow-anchor:none}
+  .gr{position:absolute;inset:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;scrollbar-width:none;padding:8px;touch-action:pan-y;overflow-anchor:none}
+  .gr::-webkit-scrollbar{display:none}
   .round{display:flex;gap:8px;align-items:flex-start;margin-bottom:8px}
   .gcol{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px}
   .cell{border-radius:12px;overflow:hidden;background:#17171f;cursor:pointer;width:100%}
   .cell img{width:100%;display:block}
   .cell:active{opacity:.8}
-  .gnav{position:absolute;right:8px;z-index:5;width:38px;height:38px;border-radius:50%;border:1px solid rgba(255,255,255,.2);background:rgba(20,20,28,.9);color:#fff;font-size:14px;cursor:pointer;box-shadow:0 3px 10px rgba(0,0,0,.5)}
-  .gnav.up{bottom:52px}
-  .gnav.dn{bottom:10px}
-  .gnav:active{transform:scale(.9)}
+
   .fs{position:absolute;inset:0;z-index:20;display:none;flex-direction:column;background:#000}
   .fs.on{display:flex}
   .fbar{flex:0 0 auto;display:flex;align-items:center;gap:6px;padding:8px 10px;background:rgba(0,0,0,.85)}
@@ -175,13 +173,11 @@ module.exports = __vx.plugin("search/pinsrich", __meta, async function () {
   .fbtn:active{transform:scale(.9)}
   .fbtn.dl{background:#e60023;border-color:#ff6b76}
   .fbtn.lk{background:rgba(255,255,255,.16)}
-  .fscroll{flex:1;overflow-y:auto;scroll-snap-type:y mandatory;touch-action:pan-y}
+  .fscroll{flex:1;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;scrollbar-width:none;scroll-snap-type:y mandatory;touch-action:pan-y}
+  .fscroll::-webkit-scrollbar{display:none}
   .fslide{height:100%;scroll-snap-align:start;scroll-snap-stop:always;display:flex;align-items:center;justify-content:center;padding:6px}
   .fslide img{max-width:100%;max-height:100%;object-fit:contain;border-radius:10px}
-  .fnav{position:absolute;right:10px;z-index:6;width:42px;height:42px;border-radius:50%;border:1px solid rgba(255,255,255,.22);background:rgba(28,28,38,.92);color:#fff;font-size:15px;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 3px 12px rgba(0,0,0,.55)}
-  .fnav.up{bottom:74px}
-  .fnav.dn{bottom:24px}
-  .fnav:active{transform:scale(.9)}
+
   .toast{position:absolute;left:50%;bottom:14px;transform:translateX(-50%) translateY(16px);background:rgba(25,25,32,.95);padding:8px 14px;border-radius:12px;font-size:11.5px;opacity:0;transition:all .25s;z-index:30;pointer-events:none;max-width:88%;text-align:center}
   .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
   </style>
@@ -199,8 +195,7 @@ module.exports = __vx.plugin("search/pinsrich", __meta, async function () {
           <div class="gcol">${colR}</div>
         </div>
       </div>
-      <button class="gnav up" id="gup">▲</button>
-      <button class="gnav dn" id="gdn">▼</button>
+
   
       <div class="fs" id="fs">
         <div class="fbar">
@@ -210,8 +205,7 @@ module.exports = __vx.plugin("search/pinsrich", __meta, async function () {
           <button class="fbtn dl" id="fDl" title="Salin .pindl">⬇️</button>
         </div>
         <div class="fscroll" id="fscroll"></div>
-        <button class="fnav up" id="fUp">▲</button>
-        <button class="fnav dn" id="fDn">▼</button>
+
       </div>
       <div class="toast" id="toast"></div>
     </div>
@@ -311,13 +305,52 @@ module.exports = __vx.plugin("search/pinsrich", __meta, async function () {
     setTimeout(init,2500)
     if(!imgs.length) init()
   
+    // Smooth finger touch-drag + momentum scroll (agar scroll jari tidak dicuri chat list WhatsApp)
+    var dragMoved=false, dragBlockUntil=0, dragRaf=0
+    ;(function(){
+      var sy=0, ly=0, lt=0, vel=0, active=false
+      grid.addEventListener('touchstart',function(e){
+        if(!e.touches || e.touches.length!==1) return
+        if(dragRaf){ cancelAnimationFrame(dragRaf); dragRaf=0 }
+        active=true; dragMoved=false; vel=0
+        sy=ly=e.touches[0].clientY; lt=Date.now()
+      },{passive:true})
+      grid.addEventListener('touchmove',function(e){
+        if(!active || !e.touches || e.touches.length!==1) return
+        var y=e.touches[0].clientY, now=Date.now(), dy=ly-y
+        if(Math.abs(y-sy)>6) dragMoved=true
+        if(dragMoved){
+          e.preventDefault(); e.stopPropagation()
+          grid.scrollTop+=dy
+          var dt=Math.max(8, now-lt)
+          vel=(dy/dt)*16
+        }
+        ly=y; lt=now
+      },{passive:false})
+      function endDrag(){
+        if(!active) return
+        active=false
+        if(dragMoved){
+          dragBlockUntil=Date.now()+260
+          var step=function(){
+            if(Math.abs(vel)<0.4){ dragRaf=0; return }
+            grid.scrollTop+=vel
+            vel*=0.92
+            dragRaf=requestAnimationFrame(step)
+          }
+          dragRaf=requestAnimationFrame(step)
+        }
+      }
+      grid.addEventListener('touchend',endDrag,{passive:true})
+      grid.addEventListener('touchcancel',endDrag,{passive:true})
+    })()
+
     grid.addEventListener('click',function(e){
+      if(Date.now()<dragBlockUntil) return
       var t=e.target
       while(t && t!==grid && !(t.classList && t.classList.contains('cell'))) t=t.parentNode
       if(t && t!==grid) openFs(parseInt(t.getAttribute('data-i'),10))
     })
-    document.getElementById('gup').addEventListener('click',function(){ grid.scrollBy({top:-Math.round(grid.clientHeight*0.8), behavior:'smooth'}) })
-    document.getElementById('gdn').addEventListener('click',function(){ grid.scrollBy({top:Math.round(grid.clientHeight*0.8), behavior:'smooth'}) })
   
     function H(){ return fscroll.clientHeight||400 }
     function hdUrl(u){ return String(u).replace(/\\/(?:originals|\\d+x)\\//,'/736x/') }
@@ -378,9 +411,28 @@ module.exports = __vx.plugin("search/pinsrich", __meta, async function () {
       else if(e.deltaY<-10) fsGo(-1)
     },{passive:false})
   
+    // Swipe atas/bawah di mode fullscreen untuk ganti gambar tanpa tombol panah
+    ;(function(){
+      var fy=0, fMoved=false
+      fscroll.addEventListener('touchstart',function(e){
+        if(!e.touches || e.touches.length!==1) return
+        fy=e.touches[0].clientY; fMoved=false
+      },{passive:true})
+      fscroll.addEventListener('touchmove',function(e){
+        if(!e.touches || e.touches.length!==1) return
+        if(Math.abs(e.touches[0].clientY-fy)>8){
+          fMoved=true; e.preventDefault(); e.stopPropagation()
+        }
+      },{passive:false})
+      fscroll.addEventListener('touchend',function(e){
+        if(!fMoved || !e.changedTouches || !e.changedTouches.length) return
+        var diff=fy-e.changedTouches[0].clientY
+        if(diff>36) fsGo(1)
+        else if(diff<-36) fsGo(-1)
+      },{passive:true})
+    })()
+
     document.getElementById('fBack').addEventListener('click',closeFs)
-    document.getElementById('fUp').addEventListener('click',function(){ fsGo(-1) })
-    document.getElementById('fDn').addEventListener('click',function(){ fsGo(1) })
     document.getElementById('fLink').addEventListener('click',function(){
       var u=LINKS[cur]; if(!u){ toast('Gak ada gambar'); return }
       copyText(u, '🔗 Link gambar disalin!')
